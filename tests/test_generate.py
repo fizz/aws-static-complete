@@ -127,3 +127,42 @@ def test_newest_version_is_compared_as_numbers(tmp_path):
     assert catalog_versions(datalake) == ["2.9.0", "2.39.3", "2.100.0"]
     assert load_catalog(datalake)["aws_cli_version"] == "2.100.0"
     assert load_catalog(datalake, "2.9.0")["aws_cli_version"] == "2.9.0"
+
+
+# One profile with each kind of line ending, and one with a comment after it.
+CONFIG = b"[default]\n[profile unix]\nregion = us-east-1\n[profile windows]\r\nregion = us-east-1\r\n[profile noted] # mine\n"
+PROFILES = ["unix", "windows", "noted"]
+
+
+def run_shell(tmp_path: Path, command: list[str], completer: str, script: str) -> list[str]:
+    """Source the completer with CONFIG as ~/.aws/config, run the script, and return its lines."""
+    import os, subprocess
+    (tmp_path / ".aws").mkdir()
+    (tmp_path / ".aws" / "config").write_bytes(CONFIG)
+    (tmp_path / "completer").write_text(completer)
+    done = subprocess.run([*command, "-c", script], capture_output=True, cwd=tmp_path,
+                          env={**os.environ, "HOME": str(tmp_path)}, timeout=30)
+    assert done.returncode == 0, done.stderr.decode()
+    return done.stdout.decode().split("\n")[:-1]
+
+
+def test_bash_profiles_are_clean_names(tmp_path):
+    from src.generate import load_catalog, emit_bash
+    completer = emit_bash(load_catalog(make_test_datalake(tmp_path)))
+    assert run_shell(tmp_path, ["bash", "--norc"], completer, """
+        source ./completer
+        COMP_WORDS=(aws --profile '') COMP_CWORD=2
+        _aws_static_complete
+        printf '%s\\n' "${COMPREPLY[@]}"
+    """) == PROFILES
+
+
+def test_zsh_profiles_are_clean_names(tmp_path):
+    from src.generate import load_catalog, emit_zsh
+    completer = emit_zsh(load_catalog(make_test_datalake(tmp_path)))
+    # Stand-ins for the completion system: the cursor is at --profile, and the names are printed.
+    assert run_shell(tmp_path, ["zsh", "-f"], completer, """
+        _arguments() { state=profile }
+        _describe() { print -rl -- "${(@P)2}" }
+        source ./completer
+    """) == PROFILES
